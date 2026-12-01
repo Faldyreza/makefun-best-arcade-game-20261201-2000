@@ -104,8 +104,8 @@ export function applyShot(g, name) {
     const boss = spawnEnemy('boss', -2.2, 210, 10, 0.3);
     boss.t = 3;
     g.enemies.push(boss);
-    place(g, 'shard', -2.6, 260, 0.1);
-    place(g, 'shard', -1.8, 290, 0.5);
+    place(g, 'shard', -3.0, 260, 0.1);
+    place(g, 'shard', -1.4, 290, 0.5);
     place(g, 'ember', -3.4, 240, 0.8);
     place(g, 'dancer', 1.2, 250, 0.4);
     g.bullets.push(makeBullet(640 + Math.cos(-2.2) * 130, 360 + Math.sin(-2.2) * 130, -2.2));

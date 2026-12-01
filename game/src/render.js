@@ -406,8 +406,8 @@ function drawHUD(ctx, g) {
   ctx.fillStyle = '#fff8e6';
   ctx.font = '800 48px Arial, sans-serif';
   ctx.fillText(String(s.score), CX, 78);
-  // Combo under the score.
-  if (s.combo >= 2) {
+  // Combo under the score — only once the streak actually multiplies.
+  if (comboMult(s.combo) >= 2) {
     ctx.fillStyle = '#ffb347';
     ctx.font = '800 22px Arial, sans-serif';
     ctx.fillText('COMBO x' + comboMult(s.combo) + '  (' + s.combo + ' streak)', CX, 108);
