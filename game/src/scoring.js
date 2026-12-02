@@ -1,101 +1,75 @@
-// scoring.js — score, combo, heat/overheat, best score. One job: the numbers.
-export const COMBO_STEPS = [
-  { streak: 20, mult: 5 },
-  { streak: 12, mult: 4 },
-  { streak: 7, mult: 3 },
-  { streak: 3, mult: 2 },
-];
+// scoring.js — score, combo, proximity multipliers, overheat, best score.
+// Kills pay more the closer to the ember they happen: x1 outside the middle
+// ring, x2 between the rings, x3 inside the inner ring. Combo multiplies up
+// to x5 and resets on a miss or a breach.
+const BEST_KEY = 'ember-ring-best';
 
-export function comboMult(streak) {
-  for (const s of COMBO_STEPS) if (streak >= s.streak) return s.mult;
-  return 1;
-}
-
-// Proximity pay: kills closer to the ember pay more. Rings at r=130 (x3) and r=205 (x2).
-export function proximityMult(distFromCenter) {
-  if (distFromCenter < 130) return 3;
-  if (distFromCenter < 205) return 2;
-  return 1;
-}
+export const BASE_POINTS = {
+  ember: 50, shard: 80, bulwark: 150, wisp: 120,
+  dancer: 100, mawshard: 30, maw: 1000,
+};
 
 export function createScoring() {
   return {
-    score: 0,
-    streak: 0,
-    combo: 1,
-    kills: 0,
-    best: loadBest(),
-    heat: 0,
-    overheated: false,
-    overheatT: 0,
+    score: 0, combo: 0, kills: 0,
+    heat: 0, overheated: false, overheatTimer: 0,
+    best: readBest(),
   };
 }
 
-export function loadBest() {
-  try {
-    const v = Number(localStorage.getItem('ember-ring-best'));
-    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
-  } catch {
-    return 0;
-  }
+export function readBest() {
+  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; }
 }
 
 export function saveBest(scoring) {
-  if (scoring.score > scoring.best) scoring.best = scoring.score;
-  try {
-    localStorage.setItem('ember-ring-best', String(scoring.best));
-  } catch { /* storage unavailable: best lives only in memory */ }
+  if (scoring.score > scoring.best) {
+    scoring.best = scoring.score;
+    try { localStorage.setItem(BEST_KEY, String(scoring.best)); } catch { /* storage unavailable */ }
+  }
 }
 
-// A kill: base x proximity x combo. Streak grows, combo follows it.
-export function awardKill(scoring, base, distFromCenter) {
-  scoring.streak += 1;
-  scoring.combo = comboMult(scoring.streak);
-  const pts = base * proximityMult(distFromCenter) * scoring.combo;
-  scoring.score += pts;
+export function proximityMult(dist) {
+  if (dist < 150) return 3;
+  if (dist < 225) return 2;
+  return 1;
+}
+
+export function comboMult(combo) {
+  return Math.min(5, 1 + Math.floor(combo / 4));
+}
+
+// Award one kill. Returns the points gained.
+export function awardKill(scoring, type, dist, half = false) {
+  const base = BASE_POINTS[type] || 50;
+  scoring.combo += 1;
   scoring.kills += 1;
-  return pts;
-}
-
-// A bomb kill pays half, without touching the streak.
-export function awardBombKill(scoring, base, distFromCenter) {
-  const pts = Math.floor((base * proximityMult(distFromCenter)) / 2);
-  scoring.score += pts;
-  scoring.kills += 1;
-  return pts;
-}
-
-export function awardWaveBonus(scoring, wave, lives) {
-  const pts = 100 * wave + 50 * lives;
+  let pts = Math.round(base * proximityMult(dist) * comboMult(scoring.combo));
+  if (half) pts = Math.max(5, Math.floor(pts / 2));
   scoring.score += pts;
   return pts;
 }
 
-export function resetStreak(scoring) {
-  scoring.streak = 0;
-  scoring.combo = 1;
-}
+export function resetCombo(scoring) { scoring.combo = 0; }
 
-const HEAT_PER_SHOT = 7;
-const HEAT_COOL_PER_S = 24;
-const OVERHEAT_LOCK_S = 1.5;
-
-export function heatShot(scoring) {
-  if (scoring.overheated) return;
-  scoring.heat += HEAT_PER_SHOT;
-  if (scoring.heat >= 100) {
-    scoring.heat = 100;
+export function addHeat(scoring, amount) {
+  scoring.heat = Math.min(100, scoring.heat + amount);
+  if (scoring.heat >= 100 && !scoring.overheated) {
     scoring.overheated = true;
-    scoring.overheatT = OVERHEAT_LOCK_S;
+    scoring.overheatTimer = 1.5;
   }
 }
 
-export function updateHeat(scoring, firing, dt) {
+export function updateHeat(scoring, dt, firing) {
   if (scoring.overheated) {
-    scoring.overheatT -= dt;
-    scoring.heat = Math.max(0, scoring.heat - 40 * dt);
-    if (scoring.overheatT <= 0) scoring.overheated = false;
-    return;
+    scoring.overheatTimer -= dt;
+    scoring.heat = Math.max(0, scoring.heat - 34 * dt);
+    if (scoring.overheatTimer <= 0) {
+      scoring.overheated = false;
+      scoring.heat = Math.min(scoring.heat, 55);
+    }
+  } else if (!firing) {
+    scoring.heat = Math.max(0, scoring.heat - 9 * dt);
+  } else {
+    scoring.heat = Math.max(0, scoring.heat - 4 * dt);
   }
-  if (!firing) scoring.heat = Math.max(0, scoring.heat - HEAT_COOL_PER_S * dt);
 }

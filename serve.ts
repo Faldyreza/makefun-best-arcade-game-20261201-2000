@@ -1,37 +1,33 @@
-// serve.ts — static server for local play-testing. Serves game/ on :8080.
+// serve.ts — static dev server for local play-testing.
+// Serves game/ at http://localhost:8080 (game/index.html at /).
+// Node standard library only; nothing is served outside game/.
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, extname, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = dirname(fileURLToPath(import.meta.url));
-const GAME_DIR = join(ROOT, 'game');
-const PORT = 8080;
-
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
+const root = join(dirname(fileURLToPath(import.meta.url)), 'game');
+const TYPES = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
 };
 
 const server = createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  const file = resolve(join(GAME_DIR, rel));
-  if (!file.startsWith(GAME_DIR) || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404, { 'content-type': 'text/plain' });
+  const url = new URL(req.url || '/', 'http://localhost');
+  const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+  const path = normalize(join(root, rel));
+  if (!path.startsWith(root) || !existsSync(path)) {
+    res.writeHead(404);
     res.end('not found');
     return;
   }
-  res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
-  res.end(readFileSync(file));
+  res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' });
+  res.end(readFileSync(path));
 });
 
-server.listen(PORT, () => {
-  console.log(`EMBER RING at http://localhost:${PORT}`);
-});
+server.listen(8080, () => console.log('EMBER RING dev server: http://localhost:8080'));

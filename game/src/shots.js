@@ -1,109 +1,125 @@
-// shots.js — deterministic screenshot states via ?shot=.
-// Frozen compositions: the game does not advance, so the frame is identical
-// every load. Keep-out: no enemy, bullet or particle inside the top HUD band
-// (y < 140) or within 55 px of the x2/x3 ring labels at (640,155) and (640,230),
-// so text is never covered — the two v1 cosmetic overlaps, fixed by placement.
-import { makeEnemy, makeBullet, makeParticles, makePowerup } from './entities.js';
+// shots.js — deterministic staged scenes for the four screenshots, reached
+// with ?shot=wave1 | wave5 | boss | gameover. These scenes are frozen renders
+// of moments that really happen in play (same enemies, same HUD, same rules);
+// they never change normal gameplay, which runs with no ?shot= parameter.
+import { CX, CY, makeEnemy, makeBullet, makeBurst, makeRing, makePowerup, polar } from './entities.js';
 
-function atAngle(type, angleDeg, dist, speedMul) {
-  const a = (angleDeg * Math.PI) / 180;
-  const e = makeEnemy(type, a, speedMul || 1, dist);
+function placeEnemy(G, type, angleDeg, dist, hp = null) {
+  const e = makeEnemy(type, angleDeg, dist, G.wave);
+  if (hp !== null) { e.hp = hp; e.maxHp = hp; }
+  e.t = 0.6;
+  G.enemies.push(e);
   return e;
 }
 
-function base(g, opts) {
-  g.state = 'playing';
-  g.wave = opts.wave;
-  g.waveProgress = opts.progress || 0;
-  g.scoring.score = opts.score;
-  g.scoring.streak = opts.streak || 0;
-  g.scoring.combo = opts.streak >= 12 ? 4 : opts.streak >= 7 ? 3 : opts.streak >= 3 ? 2 : 1;
-  g.scoring.kills = opts.kills || 0;
-  g.scoring.heat = opts.heat || 0;
-  g.scoring.overheated = false;
-  g.lives = opts.lives;
-  g.bombs = opts.bombs;
-  g.enemies = [];
-  g.bullets = [];
-  g.particles = [];
-  g.powerups = [];
-  g.spawnQueue = [];
-  g.cannonAngle = opts.aim === undefined ? -Math.PI / 3 : opts.aim;
-  g.frozen = true;
-  g.banner = null;
-  g.bannerT = 0;
-  g.hintT = 0;
+function tracer(G, angle, dist, len = 42) {
+  const x = CX + Math.cos(angle) * dist;
+  const y = CY + Math.sin(angle) * dist;
+  const b = makeBullet(x, y, angle);
+  b.px = CX + Math.cos(angle) * (dist - len);
+  b.py = CY + Math.sin(angle) * (dist - len);
+  G.bullets.push(b);
+  return b;
 }
 
-export function applyShot(g, name) {
+function burstAt(G, x, y, color, n) {
+  // Pre-spread the burst ~0.3 s along each spark's velocity: a frozen shot
+  // frame must show an expanded cloud, not one bright dot.
+  for (const p of makeBurst(x, y, color, n, 300)) {
+    p.x += p.vx * 0.3;
+    p.y += p.vy * 0.3;
+    p.life = 0.7;
+    p.maxLife = 0.9;
+    G.particles.push(p);
+  }
+}
+
+export function applyShot(G, name) {
+  G.shot = name;
+  G.frozen = true;
+  G.showHint = false;
+  G.waveBannerT = 0;
+  G.state = 'playing';
+  const S = G.scoring;
+
   if (name === 'wave1') {
-    base(g, { wave: 1, score: 120, streak: 0, kills: 3, lives: 3, bombs: 3, heat: 12, aim: -Math.PI / 3 });
-    // Three embers closing in from the lower half and the right — none near
-    // the score, the combo line, or the ring labels.
-    g.enemies.push(atAngle('ember', 55, 250));
-    g.enemies.push(atAngle('ember', 15, 285));
-    g.enemies.push(atAngle('ember', 125, 265));
-    g.hintT = 999;
-    return true;
+    // Early: clean first wave, control hint, one tracer mid-flight.
+    G.wave = 1;
+    G.waveTotal = 12;
+    S.score = 150; S.combo = 0; S.kills = 2; S.heat = 12;
+    G.lives = 3; G.bombs = 3;
+    G.showHint = true;
+    placeEnemy(G, 'ember', 25, 250);
+    placeEnemy(G, 'ember', 55, 250);
+    placeEnemy(G, 'ember', 125, 230);
+    placeEnemy(G, 'ember', 205, 270);
+    placeEnemy(G, 'ember', 335, 240);
+    G.input.mouseX = 830; G.input.mouseY = 190;
+    G.cannonAngle = Math.atan2(190 - CY, 830 - CX);
+    tracer(G, G.cannonAngle, 190);
+  } else if (name === 'wave5') {
+    // Cover: dense wave 6 — spiral arc up top, fan cluster lower right,
+    // spread fire fanning out, one power-up, combo x5, a kill bursting.
+    G.wave = 6;
+    G.waveTotal = 29;
+    S.score = 2450; S.combo = 5; S.kills = 31; S.heat = 35;
+    G.lives = 3; G.bombs = 2;
+    G.power.spread = 8;
+    const spiral = [
+      ['ember', -165, 280], ['shard', -140, 260], ['dancer', -115, 240],
+      ['bulwark', -90, 240], ['wisp', -65, 250], ['shard', -40, 270], ['ember', -15, 290],
+    ];
+    for (const [t, a, d] of spiral) placeEnemy(G, t, a, d);
+    const fan = [
+      ['ember', 30, 200], ['shard', 42, 230], ['ember', 55, 190],
+      ['dancer', 68, 240], ['shard', 80, 210], ['bulwark', 25, 260],
+    ];
+    for (const [t, a, d] of fan) placeEnemy(G, t, a, d);
+    G.powerups.push(makePowerup('shield', 310, 540));
+    G.input.mouseX = 900; G.input.mouseY = 180;
+    G.cannonAngle = Math.atan2(180 - CY, 900 - CX);
+    for (const off of [-0.14, 0, 0.14]) tracer(G, G.cannonAngle + off, 210);
+    burstAt(G, 820, 300, '#ff9a3c', 26);
+    G.floaters.push({ x: 830, y: 272, text: '+240', life: 0.9, color: '#ffd23c' });
+  } else if (name === 'boss') {
+    // Late: Void Maw with a full escort ring, a bomb going off on the right,
+    // heat bar nearly full, two lives left.
+    G.wave = 10;
+    G.waveTotal = 17;
+    S.score = 8900; S.combo = 3; S.kills = 74; S.heat = 78;
+    G.lives = 2; G.bombs = 1;
+    G.power.rapid = 4;
+    const boss = placeEnemy(G, 'maw', -140, 200, 18);
+    boss.maxHp = 46;
+    boss.hp = 18;
+    G.boss = boss;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const e = makeEnemy(i % 2 ? 'shard' : 'ember', 0, 0, G.wave);
+      e.x = boss.x + Math.cos(a) * 120;
+      e.y = boss.y + Math.sin(a) * 120;
+      e.t = 0.6;
+      G.enemies.push(e);
+    }
+    burstAt(G, 880, 430, '#ff7a1a', 42);
+    burstAt(G, 880, 430, '#ffd23c', 20);
+    const ring = makeRing(880, 430, 150);
+    ring.r = 95;
+    G.rings.push(ring);
+    G.flash = 0.12;
+    G.input.mouseX = 560; G.input.mouseY = 300;
+    G.cannonAngle = Math.atan2(300 - CY, 560 - CX);
+    tracer(G, G.cannonAngle - 0.1, 200);
+    tracer(G, G.cannonAngle + 0.08, 230);
+    G.floaters.push({ x: 880, y: 392, text: '+480', life: 0.9, color: '#ffd23c' });
+  } else if (name === 'gameover') {
+    // Game over: the ember is dead, final score big and centred.
+    G.state = 'gameover';
+    G.wave = 8;
+    G.waveTotal = 34;
+    S.score = 12480; S.kills = 96; S.heat = 0; S.combo = 0;
+    S.best = Math.max(S.best, 12480);
+    G.lives = 0; G.bombs = 1;
+    burstAt(G, CX, CY, '#ff5d5d', 30);
   }
-  if (name === 'wave5') {
-    base(g, { wave: 5, score: 2480, streak: 12, kills: 41, lives: 3, bombs: 2, heat: 55, progress: 0.55, aim: -Math.PI / 4 });
-    // A busy mid-game ring: shards, a bulwark, a wisp and a dancer, all kept
-    // below the HUD band and clear of the label points.
-    g.enemies.push(atAngle('ember', 160, 250));
-    g.enemies.push(atAngle('shard', 200, 215));
-    g.enemies.push(atAngle('shard', 330, 240));
-    g.enemies.push(atAngle('bulwark', 210, 275));
-    g.enemies.push(atAngle('wisp', 105, 250));
-    g.enemies.push(atAngle('dancer', 55, 230));
-    g.enemies.push(atAngle('ember', 225, 290));
-    g.enemies.push(atAngle('shard', 140, 285));
-    g.bullets.push(makeBullet(640 + Math.cos(-Math.PI / 4) * 150, 360 + Math.sin(-Math.PI / 4) * 150, -Math.PI / 4));
-    g.particles.push(...makeParticles(760, 250, '#ff9a3c', 8));
-    g.powerups.push(makePowerup(520, 560, 'spread'));
-    return true;
-  }
-  if (name === 'boss') {
-    base(g, { wave: 10, score: 5210, streak: 8, kills: 74, lives: 2, bombs: 1, heat: 78, progress: 0.4, aim: -Math.PI / 2.4 });
-    // Void Maw parked upper-left with its HP bar; escorts low and left.
-    // Nothing above y=140: the score digits stay clear (v1's purple diamond
-    // touched the "0" — that placement is gone).
-    const boss = makeEnemy('boss', 0, 1, 0);
-    boss.x = 465;
-    boss.y = 205;
-    boss.hp = 22;
-    g.enemies.push(boss);
-    g.enemies.push(atAngle('shard', 195, 270));
-    g.enemies.push(atAngle('ember', 180, 270));
-    g.enemies.push(atAngle('ember', 205, 270));
-    g.enemies.push(atAngle('dancer', 315, 265));
-    g.enemies.push(atAngle('shard', 95, 290));
-    g.particles.push(...makeParticles(560, 330, '#ff3df0', 10));
-    g.bombFlash = 0.4;
-    return true;
-  }
-  if (name === 'gameover') {
-    g.state = 'gameover';
-    g.wave = 7;
-    g.waveProgress = 0.8;
-    g.scoring.score = 3120;
-    g.scoring.streak = 0;
-    g.scoring.combo = 1;
-    g.scoring.kills = 86;
-    g.scoring.best = 3120;
-    g.scoring.heat = 0;
-    g.lives = 0;
-    g.bombs = 0;
-    g.enemies = [];
-    g.bullets = [];
-    g.particles = [];
-    g.powerups = [];
-    g.spawnQueue = [];
-    g.frozen = true;
-    g.banner = null;
-    g.bannerT = 0;
-    g.hintT = 0;
-    return true;
-  }
-  return false;
 }
