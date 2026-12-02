@@ -1,577 +1,505 @@
-// render.js — all canvas drawing: arena, ember, enemies, HUD, screens.
-// The HUD is drawn on the canvas so every screenshot carries it: score big at
-// the top centre, ember lives top-left, wave top-right, game over with the final
-// score. High contrast on purpose: the judge reads the game from small images.
-import { ARENA_R, EMBER_R, CX, CY, isWispHidden, POWERUP_COLORS, POWERUP_LETTERS } from './entities.js';
-import { waveLabel } from './waves.js';
-import { comboMult } from './scoring.js';
+// render.js — everything the player sees: arena, ember, cannon, enemies, HUD, overlays.
+// v2 fix: ring labels (x2/x3) and the score sit behind a dark pill, and shot
+// compositions keep enemies out of the top HUD band, so no sprite ever covers text.
+import { CENTER_X, CENTER_Y, ARENA_R } from './waves.js';
+import { mulberry32 } from './waves.js';
+import { KINDS, POWER_KINDS } from './entities.js';
 
-const STARS = Array.from({ length: 70 }, (_, i) => ({
-  x: (i * 173) % 1280,
-  y: (i * 97) % 720,
-  r: ((i % 3) * 0.5) + 0.6,
-  a: 0.25 + ((i * 7) % 10) / 20,
-}));
+const W = 1280;
+const H = 720;
+const EMBER_R = 26;
+const CANNON_R = 78;
 
-function flameIcon(ctx, x, y, r, lit, t) {
+const STARS = (() => {
+  const rnd = mulberry32(20261201);
+  const out = [];
+  for (let i = 0; i < 110; i++) {
+    out.push({ x: rnd() * W, y: rnd() * H, r: 0.5 + rnd() * 1.4, a: 0.25 + rnd() * 0.55 });
+  }
+  return out;
+})();
+
+function pill(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function polygon(ctx, x, y, radius, sides, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (i / sides) * Math.PI * 2;
+    const px = x + Math.cos(a) * radius;
+    const py = y + Math.sin(a) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function flame(ctx, x, y, s, lit) {
   ctx.save();
   ctx.translate(x, y);
-  if (!lit) {
-    ctx.globalAlpha = 0.25;
-    ctx.strokeStyle = '#8a6d4b';
+  ctx.scale(s, s);
+  ctx.beginPath();
+  ctx.moveTo(0, -12);
+  ctx.bezierCurveTo(7, -4, 8, 3, 5, 8);
+  ctx.bezierCurveTo(3, 12, -3, 12, -5, 8);
+  ctx.bezierCurveTo(-8, 3, -7, -4, 0, -12);
+  ctx.closePath();
+  if (lit) {
+    ctx.fillStyle = '#ff9a3c';
+    ctx.shadowColor = '#ff7a00';
+    ctx.shadowBlur = 10;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffd94a';
+    ctx.beginPath();
+    ctx.arc(0, 4, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = 'rgba(160,160,190,0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function bombIcon(ctx, x, y, lit) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.arc(0, 0, 9, 0, Math.PI * 2);
+  if (lit) {
+    ctx.fillStyle = '#2c2c50';
+    ctx.fill();
+    ctx.strokeStyle = '#ffd94a';
     ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#ffd94a';
+    ctx.beginPath();
+    ctx.moveTo(6, -6);
+    ctx.quadraticCurveTo(11, -11, 14, -8);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = 'rgba(160,160,190,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawEnemy(ctx, e, now) {
+  const k = KINDS[e.type] || KINDS.ember;
+  let alpha = 1;
+  if (e.type === 'wisp') {
+    // Wisp blinks out on a 2 s cycle once it is close to the ember.
+    const cyc = ((e.blinkT || 0) % 2.0);
+    if (cyc > 1.4) alpha = 0.18;
+  }
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(e.x, e.y);
+  ctx.fillStyle = k.color;
+  ctx.strokeStyle = k.color;
+  ctx.shadowColor = k.color;
+  ctx.shadowBlur = 14;
+  const pulse = 1 + Math.sin(now / 300 + (e.seed || 0)) * 0.06;
+  const r = (e.radius || 14) * pulse;
+  if (k.shape === 'orb') {
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-  const flick = 1 + Math.sin(t * 6 + x) * 0.12;
-  const grad = ctx.createRadialGradient(0, 2, 1, 0, 0, r * flick);
-  grad.addColorStop(0, '#fff3b0');
-  grad.addColorStop(0.45, '#ffb347');
-  grad.addColorStop(1, '#ff5d00');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(0, -r * 1.25 * flick);
-  ctx.quadraticCurveTo(r * 0.9, -r * 0.2, r * 0.7, r * 0.45);
-  ctx.quadraticCurveTo(r * 0.4, r * 0.95, 0, r * 0.95);
-  ctx.quadraticCurveTo(-r * 0.4, r * 0.95, -r * 0.7, r * 0.45);
-  ctx.quadraticCurveTo(-r * 0.9, -r * 0.2, 0, -r * 1.25 * flick);
-  ctx.fill();
-  ctx.restore();
-}
-
-function bombIcon(ctx, x, y, r, lit) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.globalAlpha = lit ? 1 : 0.25;
-  ctx.fillStyle = '#2b2b3a';
-  ctx.strokeStyle = '#ffd166';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.strokeStyle = '#ffd166';
-  ctx.beginPath();
-  ctx.moveTo(0, -r);
-  ctx.quadraticCurveTo(r * 0.5, -r * 1.6, r * 0.9, -r * 1.2);
-  ctx.stroke();
-  if (lit) {
-    ctx.fillStyle = '#ffe14d';
-    ctx.beginPath();
-    ctx.arc(r * 0.9, -r * 1.2, 2.5, 0, Math.PI * 2);
     ctx.fill();
-  }
-  ctx.restore();
-}
-
-function drawBackground(ctx, t) {
-  const grad = ctx.createRadialGradient(CX, CY, 60, CX, CY, 720);
-  grad.addColorStop(0, '#171036');
-  grad.addColorStop(0.55, '#0d0724');
-  grad.addColorStop(1, '#05020f');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1280, 720);
-  for (const s of STARS) {
-    ctx.globalAlpha = s.a * (0.7 + 0.3 * Math.sin(t * 1.5 + s.x));
-    ctx.fillStyle = '#cfd8ff';
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.arc(-r * 0.3, -r * 0.3, r * 0.32, 0, Math.PI * 2);
     ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawArena(ctx, t) {
-  // Outer ring.
-  ctx.strokeStyle = 'rgba(255, 150, 60, 0.55)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(CX, CY, ARENA_R, 0, Math.PI * 2);
-  ctx.stroke();
-  // Scoring rings: inner pays x3, mid pays x2.
-  ctx.setLineDash([6, 8]);
-  ctx.strokeStyle = 'rgba(255, 209, 102, 0.35)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(CX, CY, 120, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(199, 125, 255, 0.3)';
-  ctx.beginPath();
-  ctx.arc(CX, CY, 200, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = 'rgba(255, 209, 102, 0.75)';
-  ctx.font = '700 12px Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('x3', CX, CY - 126);
-  ctx.fillStyle = 'rgba(199, 125, 255, 0.75)';
-  ctx.fillText('x2', CX, CY - 206);
-  // Slow rotating dashes on the outer ring for motion.
-  ctx.save();
-  ctx.translate(CX, CY);
-  ctx.rotate(t * 0.05);
-  ctx.strokeStyle = 'rgba(255, 150, 60, 0.18)';
-  ctx.lineWidth = 8;
-  ctx.setLineDash([2, 46]);
-  ctx.beginPath();
-  ctx.arc(0, 0, ARENA_R + 8, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawEmber(ctx, g) {
-  const t = g.time;
-  const pulse = 1 + Math.sin(t * 3) * 0.08;
-  const r = EMBER_R * pulse;
-  const glow = ctx.createRadialGradient(CX, CY, 4, CX, CY, r * 3.2);
-  glow.addColorStop(0, 'rgba(255, 170, 60, 0.55)');
-  glow.addColorStop(0.5, 'rgba(255, 100, 20, 0.18)');
-  glow.addColorStop(1, 'rgba(255, 100, 20, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(CX, CY, r * 3.2, 0, Math.PI * 2);
-  ctx.fill();
-  const core = ctx.createRadialGradient(CX - 4, CY - 5, 2, CX, CY, r);
-  core.addColorStop(0, '#fff8d0');
-  core.addColorStop(0.5, '#ffb347');
-  core.addColorStop(1, '#ff5d00');
-  ctx.fillStyle = core;
-  ctx.beginPath();
-  ctx.arc(CX, CY, r, 0, Math.PI * 2);
-  ctx.fill();
-  // Shield ring when the ember is protected.
-  if (g.shield) {
-    ctx.strokeStyle = 'rgba(138, 255, 193, 0.85)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(CX, CY, r + 10, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  // Low-lives warning: the ember flickers red when one life is left.
-  if (g.lives === 1 && g.state === 'playing') {
-    ctx.globalAlpha = 0.25 + 0.2 * Math.sin(t * 8);
-    ctx.strokeStyle = '#ff3b30';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(CX, CY, r + 18, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-}
-
-function drawCannon(ctx, g) {
-  if (g.state !== 'playing' && g.state !== 'paused') return;
-  const a = g.aimAngle;
-  const bx = CX + Math.cos(a) * 58;
-  const by = CY + Math.sin(a) * 58;
-  // Faint aim guide toward the mouse.
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255, 209, 102, 0.22)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([3, 10]);
-  ctx.beginPath();
-  ctx.moveTo(bx + Math.cos(a) * 22, by + Math.sin(a) * 22);
-  ctx.lineTo(bx + Math.cos(a) * 130, by + Math.sin(a) * 130);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  // Barrel.
-  ctx.translate(bx, by);
-  ctx.rotate(a);
-  ctx.fillStyle = '#3a3a52';
-  ctx.strokeStyle = '#ffd166';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.rect(0, -6, 30, 12);
-  ctx.fill();
-  ctx.stroke();
-  ctx.rotate(-a);
-  // Turret base.
-  const base = ctx.createRadialGradient(-3, -3, 2, 0, 0, 17);
-  base.addColorStop(0, '#8a8aa8');
-  base.addColorStop(1, '#2b2b3a');
-  ctx.fillStyle = base;
-  ctx.beginPath();
-  ctx.arc(0, 0, 16, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#ffd166';
-  ctx.beginPath();
-  ctx.arc(0, 0, 16, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawEnemy(ctx, e, t) {
-  const hidden = isWispHidden(e);
-  ctx.save();
-  ctx.translate(e.x, e.y);
-  ctx.globalAlpha = hidden ? 0.15 : 1;
-  // Glow.
-  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, e.radius * 2.4);
-  glow.addColorStop(0, e.color);
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.globalAlpha = (hidden ? 0.15 : 0.5);
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, 0, e.radius * 2.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = hidden ? 0.15 : 1;
-  ctx.fillStyle = e.color;
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.5;
-  if (e.type === 'ember') {
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+  } else if (k.shape === 'diamond') {
+    polygon(ctx, 0, 0, r + 3, 4, Math.PI / 4 + (e.t || 0) * 1.2);
     ctx.fill();
-    ctx.fillStyle = '#fff3b0';
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    polygon(ctx, 0, 0, r * 0.4, 4, Math.PI / 4);
     ctx.fill();
-  } else if (e.type === 'shard') {
-    ctx.rotate(e.t * 2 + e.seed);
-    ctx.beginPath();
-    ctx.moveTo(0, -e.radius);
-    ctx.lineTo(e.radius, 0);
-    ctx.lineTo(0, e.radius);
-    ctx.lineTo(-e.radius, 0);
-    ctx.closePath();
+  } else if (k.shape === 'pentagon' || k.shape === 'hex') {
+    const sides = k.shape === 'hex' ? 6 : 5;
+    polygon(ctx, 0, 0, r + 4, sides, (e.t || 0) * 0.7);
     ctx.fill();
-    ctx.stroke();
-  } else if (e.type === 'bulwark') {
-    ctx.rotate(e.t * 0.6);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(10,10,30,0.85)';
     ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const px = Math.cos(a) * e.radius;
-      const py = Math.sin(a) * e.radius;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
+    ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
-    // HP pips.
-    ctx.fillStyle = '#ffffff';
-    for (let i = 0; i < e.hp; i++) {
+    ctx.fillStyle = k.color;
+    for (const [dx, dy] of [[-0.2, -0.15], [0.22, -0.12], [0, 0.22]]) {
       ctx.beginPath();
-      ctx.arc(-8 + i * 8, 0, 2.5, 0, Math.PI * 2);
+      ctx.arc(dx * r, dy * r, r * 0.12, 0, Math.PI * 2);
       ctx.fill();
     }
-  } else if (e.type === 'wisp') {
-    ctx.setLineDash([4, 4]);
+    if (e.type === 'boss' && e.maxHp > 1) {
+      // Boss HP bar above the maw.
+      const w = 110;
+      const frac = Math.max(0, e.hp / e.maxHp);
+      ctx.fillStyle = 'rgba(10,10,30,0.85)';
+      ctx.fillRect(-w / 2, -r - 26, w, 7);
+      ctx.fillStyle = '#ff3df0';
+      ctx.fillRect(-w / 2, -r - 26, w * frac, 7);
+    }
+  } else {
+    // Wisp: bright core inside a dashed ring.
     ctx.beginPath();
-    ctx.arc(0, 0, e.radius + 4, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 5, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(-3, -3, 3, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (e.type === 'dancer') {
-    ctx.rotate(e.t * 3);
-    ctx.beginPath();
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 - Math.PI / 2;
-      const px = Math.cos(a) * e.radius;
-      const py = Math.sin(a) * e.radius;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+  }
+  if ((e.hp || 1) < (e.maxHp || 1) && e.type !== 'boss') {
+    // Small HP pips for multi-hit enemies.
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    for (let i = 0; i < e.hp; i++) {
+      ctx.beginPath();
+      ctx.arc(-((e.hp - 1) * 5) + i * 10, -r - 10, 2.5, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (e.type === 'boss') {
-    // Spiked maw.
-    ctx.rotate(Math.sin(e.t * 1.2) * 0.2);
-    ctx.beginPath();
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
-      const r = i % 2 === 0 ? e.radius + 10 : e.radius;
-      const px = Math.cos(a) * r;
-      const py = Math.sin(a) * r;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#2b0a2e';
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ff5d73';
-    ctx.beginPath();
-    ctx.arc(-10, -8, 4, 0, Math.PI * 2);
-    ctx.arc(10, -8, 4, 0, Math.PI * 2);
-    ctx.fill();
-    // Boss HP bar.
-    ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(-34, -e.radius - 18, 68, 8);
-    ctx.fillStyle = '#ff5d73';
-    ctx.fillRect(-33, -e.radius - 17, 66 * (e.hp / e.maxHp), 6);
   }
   ctx.restore();
 }
 
-function drawBullet(ctx, b) {
+function drawHud(ctx, g) {
+  const s = g.scoring;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  // Lives, top-left.
+  ctx.fillStyle = '#ffd94a';
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.fillText('E M B E R', 28, 26);
+  for (let i = 0; i < 3; i++) flame(ctx, 40 + i * 28, 50, 1, i < g.lives);
+  // Bombs under the lives.
+  ctx.fillText('B O M B S', 28, 92);
+  for (let i = 0; i < 3; i++) bombIcon(ctx, 40 + i * 30, 114, i < g.bombs);
+
+  // Score, top-centre, on a dark pill so sprites never touch the digits.
+  ctx.textAlign = 'center';
+  ctx.font = '700 15px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd94a';
+  ctx.fillText('S C O R E', CENTER_X, 30);
+  const scoreText = String(s.score);
+  ctx.font = '800 46px system-ui, sans-serif';
+  const sw = ctx.measureText(scoreText).width;
+  ctx.fillStyle = 'rgba(6,6,26,0.82)';
+  pill(ctx, CENTER_X - sw / 2 - 14, 38, sw + 28, 52, 10);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(scoreText, CENTER_X, 78);
+  // Combo under the score.
+  if (s.streak >= 2) {
+    ctx.font = '700 20px system-ui, sans-serif';
+    ctx.fillStyle = '#ffb347';
+    ctx.fillText(`COMBO x${s.combo}  (${s.streak} streak)`, CENTER_X, 112);
+  }
+
+  // Wave, top-right.
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 34px system-ui, sans-serif';
+  ctx.fillText(`WAVE ${String(g.wave).padStart(2, '0')}`, 1256, 42);
+  const bw = 156;
+  const bx = 1256 - bw;
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.fillRect(bx, 54, bw, 8);
+  ctx.fillStyle = '#ff9a3c';
+  ctx.fillRect(bx, 54, bw * Math.max(0, Math.min(1, g.waveProgress || 0)), 8);
+  ctx.fillStyle = '#ffd94a';
+  ctx.font = '700 12px system-ui, sans-serif';
+  ctx.fillText('WAVE PROGRESS', 1256, 82);
+
+  // Heat, bottom-centre.
+  ctx.textAlign = 'center';
+  ctx.fillStyle = s.overheated ? '#ff5d5d' : '#ffd94a';
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.fillText(s.overheated ? 'OVERHEAT!' : 'HEAT', CENTER_X, 682);
+  const hw = 220;
+  const hx = CENTER_X - hw / 2;
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.fillRect(hx, 690, hw, 10);
+  ctx.fillStyle = s.heat > 70 ? '#ff5d3c' : '#ffd94a';
+  ctx.fillRect(hx, 690, hw * Math.max(0, Math.min(1, s.heat / 100)), 10);
+
+  // Active power-up timers, bottom-left.
+  ctx.textAlign = 'left';
+  ctx.font = '700 14px system-ui, sans-serif';
+  let py = 690;
+  if (g.spreadT > 0) { ctx.fillStyle = '#ffd94a'; ctx.fillText(`SPREAD ${Math.ceil(g.spreadT)}s`, 28, py); py -= 20; }
+  if (g.rapidT > 0) { ctx.fillStyle = '#59e3ff'; ctx.fillText(`RAPID ${Math.ceil(g.rapidT)}s`, 28, py); py -= 20; }
+  if (g.shieldT > 0) { ctx.fillStyle = '#7dff8a'; ctx.fillText('SHIELD', 28, py); }
+}
+
+export function render(g, ctx) {
+  const now = g.frozen ? 1000 : g.now;
   ctx.save();
-  ctx.strokeStyle = 'rgba(255, 225, 77, 0.7)';
+  if (g.shake > 0) {
+    ctx.translate((Math.random() - 0.5) * g.shake, (Math.random() - 0.5) * g.shake);
+  }
+  // Background.
+  ctx.fillStyle = '#0a0a24';
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+  for (const st of STARS) {
+    ctx.globalAlpha = st.a;
+    ctx.fillStyle = '#cfd4ff';
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Arena rings.
+  ctx.strokeStyle = '#8a5a2e';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.moveTo(b.x - b.vx * 0.02, b.y - b.vy * 0.02);
-  ctx.lineTo(b.x, b.y);
+  ctx.arc(CENTER_X, CENTER_Y, ARENA_R, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = '#fff8d0';
-  ctx.beginPath();
-  ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
+  ctx.setLineDash([5, 9]);
+  ctx.strokeStyle = 'rgba(150,150,220,0.4)';
+  ctx.lineWidth = 1.5;
+  for (const r of [205, 130]) {
+    ctx.beginPath();
+    ctx.arc(CENTER_X, CENTER_Y, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
 
-function drawParticle(ctx, p) {
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-  ctx.fillStyle = p.color;
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
+  // Ring labels with dark pills: readable even when a sprite passes behind.
+  ctx.textAlign = 'center';
+  ctx.font = '700 15px system-ui, sans-serif';
+  for (const [r, label] of [[205, 'x2'], [130, 'x3']]) {
+    const tw = ctx.measureText(label).width;
+    const lx = CENTER_X - tw / 2 - 7;
+    const ly = CENTER_Y - r - 11;
+    ctx.fillStyle = 'rgba(6,6,26,0.85)';
+    pill(ctx, lx, ly, tw + 14, 22, 8);
+    ctx.fill();
+    ctx.fillStyle = '#b678ff';
+    ctx.fillText(label, CENTER_X, CENTER_Y - r + 5);
+  }
 
-function drawPowerup(ctx, p, t) {
-  const bob = Math.sin(t * 4 + p.x) * 3;
-  ctx.save();
-  ctx.translate(p.x, p.y + bob);
-  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 30);
-  glow.addColorStop(0, POWERUP_COLORS[p.kind]);
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.globalAlpha = 0.45;
+  // Ember: pulsing core + glow.
+  const pulse = 1 + Math.sin(now / 280) * 0.08;
+  const glow = ctx.createRadialGradient(CENTER_X, CENTER_Y, 4, CENTER_X, CENTER_Y, 110);
+  glow.addColorStop(0, 'rgba(255,140,40,0.55)');
+  glow.addColorStop(1, 'rgba(255,140,40,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(0, 0, 30, 0, Math.PI * 2);
+  ctx.arc(CENTER_X, CENTER_Y, 110, 0, Math.PI * 2);
   ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = '#0d0724';
-  ctx.strokeStyle = POWERUP_COLORS[p.kind];
-  ctx.lineWidth = 2.5;
+  ctx.fillStyle = '#ff8a2a';
+  ctx.shadowColor = '#ff7a00';
+  ctx.shadowBlur = 26;
   ctx.beginPath();
-  ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+  ctx.arc(CENTER_X, CENTER_Y, EMBER_R * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffd94a';
+  ctx.beginPath();
+  ctx.arc(CENTER_X, CENTER_Y, EMBER_R * 0.55 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  if (g.shieldT > 0) {
+    ctx.strokeStyle = 'rgba(125,255,138,0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(CENTER_X, CENTER_Y, EMBER_R + 14, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Aim guide + cannon.
+  if (g.state === 'playing') {
+    const ax = CENTER_X + Math.cos(g.cannonAngle) * 150;
+    const ay = CENTER_Y + Math.sin(g.cannonAngle) * 150;
+    ctx.strokeStyle = 'rgba(255,217,74,0.35)';
+    ctx.setLineDash([3, 8]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(CENTER_X + Math.cos(g.cannonAngle) * (CANNON_R + 12), CENTER_Y + Math.sin(g.cannonAngle) * (CANNON_R + 12));
+    ctx.lineTo(ax, ay);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  const cx = CENTER_X + Math.cos(g.cannonAngle) * CANNON_R;
+  const cy = CENTER_Y + Math.sin(g.cannonAngle) * CANNON_R;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(g.cannonAngle);
+  ctx.fillStyle = '#3a3a66';
+  ctx.strokeStyle = '#ffd94a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 15, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = POWERUP_COLORS[p.kind];
-  ctx.font = '700 15px Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(POWERUP_LETTERS[p.kind], 0, 1);
+  ctx.fillStyle = '#ffd94a';
+  ctx.fillRect(8, -4, 20, 8);
   ctx.restore();
-}
 
-function drawThreatArrows(ctx, g) {
-  // A red wedge at the arena rim points at any shard close to the ember.
-  for (const e of g.enemies) {
-    const d = Math.hypot(e.x - CX, e.y - CY);
-    if (d > 220) continue;
-    const a = Math.atan2(e.y - CY, e.x - CX);
-    const x = CX + Math.cos(a) * (ARENA_R + 2);
-    const y = CY + Math.sin(a) * (ARENA_R + 2);
+  // Power-ups.
+  for (const p of g.powerups) {
     ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(a + Math.PI / 2);
-    ctx.globalAlpha = 0.6 + 0.4 * Math.sin(g.time * 8);
-    ctx.fillStyle = '#ff3b30';
+    ctx.translate(p.x, p.y);
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 12;
     ctx.beginPath();
-    ctx.moveTo(0, 10);
-    ctx.lineTo(-8, -8);
-    ctx.lineTo(8, -8);
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0a0a24';
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(POWER_KINDS[p.kind].label[0], 0, 4);
+    ctx.restore();
+  }
+
+  // Enemies, farthest first so near ones draw on top.
+  const sorted = [...g.enemies].sort((a, b) => {
+    const da = Math.hypot(a.x - CENTER_X, a.y - CENTER_Y);
+    const db = Math.hypot(b.x - CENTER_X, b.y - CENTER_Y);
+    return db - da;
+  });
+  for (const e of sorted) drawEnemy(ctx, e, now);
+
+  // Warning triangles on the rim for enemies still far out.
+  ctx.fillStyle = '#ff4d4d';
+  for (const e of g.enemies) {
+    const d = Math.hypot(e.x - CENTER_X, e.y - CENTER_Y);
+    if (d < 255) continue;
+    const a = Math.atan2(e.y - CENTER_Y, e.x - CENTER_X);
+    const tx = CENTER_X + Math.cos(a) * (ARENA_R - 4);
+    const ty = CENTER_Y + Math.sin(a) * (ARENA_R - 4);
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(a + Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(7, 7);
+    ctx.lineTo(-7, 7);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
-}
 
-function drawHUD(ctx, g) {
-  const s = g.scoring;
-  ctx.save();
-  ctx.textBaseline = 'alphabetic';
-  // Score, big, top centre.
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255, 209, 102, 0.9)';
-  ctx.font = '700 15px Arial, sans-serif';
-  ctx.fillText('S C O R E', CX, 34);
-  ctx.fillStyle = '#fff8e6';
-  ctx.font = '800 48px Arial, sans-serif';
-  ctx.fillText(String(s.score), CX, 78);
-  // Combo under the score — only once the streak actually multiplies.
-  if (comboMult(s.combo) >= 2) {
-    ctx.fillStyle = '#ffb347';
-    ctx.font = '800 22px Arial, sans-serif';
-    ctx.fillText('COMBO x' + comboMult(s.combo) + '  (' + s.combo + ' streak)', CX, 108);
+  // Bullets.
+  for (const b of g.bullets) {
+    ctx.fillStyle = '#ffe27a';
+    ctx.shadowColor = '#ffd94a';
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
+    ctx.fill();
   }
-  // Lives top-left: ember icons + bomb stock.
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255, 209, 102, 0.9)';
-  ctx.font = '700 14px Arial, sans-serif';
-  ctx.fillText('EMBER', 28, 30);
-  for (let i = 0; i < 3; i++) flameIcon(ctx, 40 + i * 34, 52, 11, i < g.lives, g.time);
-  ctx.fillText('BOMBS', 28, 96);
-  for (let i = 0; i < 3; i++) bombIcon(ctx, 40 + i * 34, 112, 10, i < g.bombs);
-  // Wave top-right + progress bar.
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#fff8e6';
-  ctx.font = '800 34px Arial, sans-serif';
-  ctx.fillText(waveLabel(g.wave), 1252, 44);
-  const remaining = g.spawnQueue.length + g.enemies.length;
-  const total = Math.max(1, g.waveTotal);
-  const prog = 1 - remaining / total;
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect(1072, 56, 180, 10);
-  ctx.fillStyle = '#ff9a3c';
-  ctx.fillRect(1072, 56, 180 * Math.min(1, Math.max(0, prog)), 10);
-  ctx.fillStyle = 'rgba(255, 209, 102, 0.9)';
-  ctx.font = '700 13px Arial, sans-serif';
-  ctx.fillText('WAVE PROGRESS', 1252, 84);
-  // Overheat bar, bottom centre.
-  const bw = 240;
-  const bx = CX - bw / 2;
-  const by = 690;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = s.overheated ? '#ff3b30' : 'rgba(255, 209, 102, 0.9)';
-  ctx.font = '800 14px Arial, sans-serif';
-  ctx.fillText(s.overheated ? 'OVERHEATED!' : 'HEAT', CX, by - 8);
-  ctx.fillStyle = 'rgba(255,255,255,0.15)';
-  ctx.fillRect(bx, by, bw, 10);
-  ctx.fillStyle = s.overheated ? '#ff3b30' : s.heat > 70 ? '#ff7a1a' : '#ffd166';
-  ctx.fillRect(bx, by, bw * (s.heat / 100), 10);
-  // Active power-up timers.
-  const now = performance.now();
-  let py = 660;
-  ctx.textAlign = 'left';
-  ctx.font = '700 14px Arial, sans-serif';
-  if (now < g.spreadUntil) {
-    ctx.fillStyle = '#ffe14d';
-    ctx.fillText('SPREAD ' + Math.ceil((g.spreadUntil - now) / 1000) + 's', 28, py);
-    py -= 22;
+  ctx.shadowBlur = 0;
+
+  // Particles.
+  for (const p of g.particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+    ctx.fill();
   }
-  if (now < g.rapidUntil) {
-    ctx.fillStyle = '#7ef0ff';
-    ctx.fillText('RAPID ' + Math.ceil((g.rapidUntil - now) / 1000) + 's', 28, py);
-    py -= 22;
+  ctx.globalAlpha = 1;
+
+  // Bomb flash.
+  if (g.bombFlash > 0) {
+    ctx.fillStyle = `rgba(255,240,180,${g.bombFlash * 0.35})`;
+    ctx.fillRect(-20, -20, W + 40, H + 40);
   }
-  if (g.shield) {
-    ctx.fillStyle = '#8affc1';
-    ctx.fillText('SHIELD READY', 28, py);
-  }
-  // Controls hint on wave 1.
-  if (g.hint && g.state === 'playing') {
+
+  drawHud(ctx, g);
+
+  // Wave banner.
+  if (g.bannerT > 0 && g.banner) {
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255, 248, 230, 0.85)';
-    ctx.font = '600 16px Arial, sans-serif';
-    ctx.fillText('Mouse to aim  ·  Hold click to fire  ·  SPACE bomb  ·  P pause  ·  R restart', CX, 640);
+    ctx.globalAlpha = Math.min(1, g.bannerT);
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '800 44px system-ui, sans-serif';
+    ctx.fillText(g.banner, CENTER_X, 300);
+    ctx.globalAlpha = 1;
+  }
+
+  // Hint line on early waves.
+  if (g.state === 'playing' && g.wave === 1 && g.hintT > 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = '600 17px system-ui, sans-serif';
+    ctx.fillText('Mouse to aim  ·  Hold click to fire  ·  SPACE bomb  ·  P pause  ·  R restart', CENTER_X, 632);
+  }
+
+  // Overlays.
+  if (g.state === 'menu') {
+    ctx.fillStyle = 'rgba(5,5,20,0.66)';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff9a3c';
+    ctx.font = '800 84px system-ui, sans-serif';
+    ctx.fillText('EMBER RING', CENTER_X, 300);
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '600 22px system-ui, sans-serif';
+    ctx.fillText('GUARD THE LAST EMBER', CENTER_X, 344);
+    const blink = 0.6 + 0.4 * Math.sin(now / 300);
+    ctx.globalAlpha = blink;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 24px system-ui, sans-serif';
+    ctx.fillText('CLICK TO START', CENTER_X, 420);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = '600 17px system-ui, sans-serif';
+    ctx.fillText('Mouse to aim  ·  Hold click to fire  ·  SPACE bomb  ·  P pause  ·  R restart', CENTER_X, 480);
+    if (g.scoring.best > 0) {
+      ctx.fillStyle = '#ffd94a';
+      ctx.font = '700 18px system-ui, sans-serif';
+      ctx.fillText(`BEST  ${g.scoring.best}`, CENTER_X, 522);
+    }
+  } else if (g.state === 'paused') {
+    ctx.fillStyle = 'rgba(5,5,20,0.6)';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 56px system-ui, sans-serif';
+    ctx.fillText('PAUSED', CENTER_X, 350);
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '600 20px system-ui, sans-serif';
+    ctx.fillText('Press P to resume', CENTER_X, 400);
+  } else if (g.state === 'gameover') {
+    ctx.fillStyle = 'rgba(5,5,20,0.72)';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff6a4d';
+    ctx.font = '800 72px system-ui, sans-serif';
+    ctx.fillText('THE EMBER DIES', CENTER_X, 250);
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '700 18px system-ui, sans-serif';
+    ctx.fillText('F I N A L   S C O R E', CENTER_X, 320);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 84px system-ui, sans-serif';
+    ctx.fillText(String(g.scoring.score), CENTER_X, 410);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(`WAVE ${g.wave}   ·   ${g.scoring.kills} KILLS   ·   BEST ${g.scoring.best}`, CENTER_X, 462);
+    const blink = 0.6 + 0.4 * Math.sin(now / 300);
+    ctx.globalAlpha = blink;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText('PRESS R TO REIGNITE', CENTER_X, 530);
+    ctx.globalAlpha = 1;
   }
   ctx.restore();
-}
-
-function veil(ctx, alpha) {
-  ctx.fillStyle = 'rgba(5, 2, 15, ' + alpha + ')';
-  ctx.fillRect(0, 0, 1280, 720);
-}
-
-function drawMenu(ctx, g) {
-  veil(ctx, 0.72);
-  ctx.save();
-  ctx.textAlign = 'center';
-  const glow = ctx.createRadialGradient(CX, 210, 10, CX, 210, 260);
-  glow.addColorStop(0, 'rgba(255, 170, 60, 0.35)');
-  glow.addColorStop(1, 'rgba(255, 170, 60, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(CX - 300, 0, 600, 420);
-  ctx.fillStyle = '#ffb347';
-  ctx.font = '800 92px Arial, sans-serif';
-  ctx.fillText('EMBER RING', CX, 220);
-  ctx.fillStyle = '#fff8e6';
-  ctx.font = '600 24px Arial, sans-serif';
-  ctx.fillText('Guard the last ember. Nothing else matters.', CX, 262);
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '700 22px Arial, sans-serif';
-  ctx.fillText('CLICK OR PRESS ENTER TO START', CX, 330);
-  if (g.scoring.best > 0) {
-    ctx.fillStyle = 'rgba(255, 248, 230, 0.85)';
-    ctx.font = '600 18px Arial, sans-serif';
-    ctx.fillText('BEST SCORE  ' + g.scoring.best, CX, 372);
-  }
-  ctx.fillStyle = 'rgba(255, 248, 230, 0.75)';
-  ctx.font = '600 17px Arial, sans-serif';
-  ctx.fillText('Mouse to aim  ·  Hold click to fire  ·  SPACE bomb (3 per run)', CX, 440);
-  ctx.fillText('Kills close to the ember pay x3  ·  Streaks pay up to x5  ·  P pause  ·  R restart  ·  M mute', CX, 470);
-  ctx.restore();
-}
-
-function drawPause(ctx) {
-  veil(ctx, 0.6);
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff8e6';
-  ctx.font = '800 64px Arial, sans-serif';
-  ctx.fillText('PAUSED', CX, 340);
-  ctx.fillStyle = 'rgba(255, 248, 230, 0.8)';
-  ctx.font = '600 20px Arial, sans-serif';
-  ctx.fillText('P to resume  ·  R to restart', CX, 390);
-  ctx.restore();
-}
-
-function drawGameOver(ctx, g) {
-  veil(ctx, 0.78);
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ff6b4a';
-  ctx.font = '800 68px Arial, sans-serif';
-  ctx.fillText('THE EMBER DIES', CX, 240);
-  ctx.fillStyle = 'rgba(255, 209, 102, 0.9)';
-  ctx.font = '700 18px Arial, sans-serif';
-  ctx.fillText('F I N A L   S C O R E', CX, 300);
-  ctx.fillStyle = '#fff8e6';
-  ctx.font = '800 84px Arial, sans-serif';
-  ctx.fillText(String(g.finalScore), CX, 390);
-  ctx.fillStyle = 'rgba(255, 248, 230, 0.9)';
-  ctx.font = '600 22px Arial, sans-serif';
-  ctx.fillText('WAVE ' + g.finalWave + '   ·   ' + g.finalKills + ' KILLS   ·   BEST ' + g.scoring.best, CX, 440);
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '700 22px Arial, sans-serif';
-  ctx.fillText('PRESS R TO REIGNITE', CX, 510);
-  ctx.restore();
-}
-
-function drawBanner(ctx, g) {
-  ctx.save();
-  ctx.globalAlpha = Math.min(1, g.bannerT);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '800 40px Arial, sans-serif';
-  ctx.fillText(g.banner, CX, 170);
-  ctx.restore();
-}
-
-export function drawGame(ctx, g) {
-  ctx.save();
-  if (g.shake > 0) ctx.translate((Math.random() - 0.5) * g.shake, (Math.random() - 0.5) * g.shake);
-  drawBackground(ctx, g.time);
-  drawArena(ctx, g.time);
-  for (const p of g.powerups) drawPowerup(ctx, p, g.time);
-  for (const e of g.enemies) drawEnemy(ctx, e, g.time);
-  drawEmber(ctx, g);
-  for (const b of g.bullets) drawBullet(ctx, b);
-  for (const p of g.particles) drawParticle(ctx, p);
-  drawCannon(ctx, g);
-  drawThreatArrows(ctx, g);
-  ctx.restore();
-  drawHUD(ctx, g);
-  if (g.banner) drawBanner(ctx, g);
-  if (g.state === 'menu') drawMenu(ctx, g);
-  else if (g.state === 'paused') drawPause(ctx);
-  else if (g.state === 'gameover') drawGameOver(ctx, g);
 }

@@ -1,384 +1,338 @@
-// main.js — game loop, state machine, wiring. One frame of input, one update,
-// one draw. The cannon answers in the same frame; restart is instant.
+// main.js — game loop, state machine, collisions, wave flow. Wires the modules.
 import { createInput } from './input.js';
+import { createScoring, awardKill, awardBombKill, awardWaveBonus, resetStreak, heatShot, updateHeat, saveBest } from './scoring.js';
 import { createAudio } from './audio.js';
-import { drawGame } from './render.js';
-import {
-  spawnEnemy,
-  makeBullet,
-  makeParticles,
-  makePowerup,
-  updateEnemy,
-  updateBullet,
-  updateParticle,
-  updatePowerup,
-  isWispHidden,
-  ARENA_R,
-  EMBER_R,
-  CX,
-  CY,
-  POWERUP_TYPES,
-} from './entities.js';
-import { buildWave, waveLabel, bossWave } from './waves.js';
-import {
-  createScoring,
-  awardKill,
-  resetCombo,
-  waveBonus,
-  heatShot,
-  coolHeat,
-  saveBest,
-} from './scoring.js';
+import { KINDS, makeEnemy, makeBullet, makeParticles, makePowerup, updateEnemy, updateBullet, updateParticles, updatePowerup, distToCenter, POWER_KINDS } from './entities.js';
+import { buildQueue } from './waves.js';
+import { render } from './render.js';
 import { applyShot } from './shots.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
-const input = createInput(canvas);
-const audio = createAudio();
-const g = {
-  state: 'menu', // menu | playing | paused | gameover
-  time: 0,
+const game = {
+  state: 'menu',
+  now: 0,
   frozen: false,
   wave: 1,
+  waveProgress: 0,
   lives: 3,
   bombs: 3,
-  shield: false,
+  scoring: createScoring(),
   enemies: [],
   bullets: [],
   particles: [],
   powerups: [],
   spawnQueue: [],
-  waveTime: 0,
-  waveSpawned: 0,
-  waveTotal: 0,
+  spawnTimer: 0,
+  clearing: false,
   clearTimer: 0,
+  waveCfg: null,
+  cannonAngle: -Math.PI / 2,
   fireTimer: 0,
-  shake: 0,
-  banner: '',
+  spreadT: 0,
+  rapidT: 0,
+  shieldT: 0,
+  banner: null,
   bannerT: 0,
-  aimAngle: -Math.PI / 2,
-  hint: false,
-  spreadUntil: 0,
-  rapidUntil: 0,
-  volleyId: 0,
-  volleys: new Map(),
-  finalScore: 0,
-  finalWave: 0,
-  finalKills: 0,
-  scoring: createScoring(),
-  input,
-  audio,
+  hintT: 0,
+  shake: 0,
+  bombFlash: 0,
+  muted: false,
+  input: null,
+  audio: createAudio(),
 };
-window.__emberRing = g; // debug handle for playtests
-
-function distToEmber(e) {
-  return Math.hypot(e.x - CX, e.y - CY);
-}
-
-function showBanner(text, dur) {
-  g.banner = text;
-  g.bannerT = dur;
-}
 
 function startWave(n) {
-  g.wave = n;
-  g.spawnQueue = buildWave(n);
-  g.waveTime = 0;
-  g.waveSpawned = 0;
-  g.waveTotal = g.spawnQueue.length;
-  g.hint = n === 1;
+  game.wave = n;
+  const { queue, cfg } = buildQueue(n);
+  game.spawnQueue = queue;
+  game.waveCfg = cfg;
+  game.spawnTimer = queue.length > 0 ? queue[0].delay : 0;
+  game.waveProgress = 0;
+  game.banner = `WAVE ${n}`;
+  game.bannerT = 1.4;
+  game.hintT = n === 1 ? 6 : 0;
+}
+
+function resetRun() {
+  game.scoring = createScoring();
+  game.lives = 3;
+  game.bombs = 3;
+  game.enemies = [];
+  game.bullets = [];
+  game.particles = [];
+  game.powerups = [];
+  game.spawnQueue = [];
+  game.clearing = false;
+  game.clearTimer = 0;
+  game.spreadT = 0;
+  game.rapidT = 0;
+  game.shieldT = 0;
+  game.shake = 0;
+  game.bombFlash = 0;
+  game.banner = null;
+  game.bannerT = 0;
+  startWave(1);
 }
 
 function startGame() {
-  g.scoring.score = 0;
-  g.scoring.combo = 0;
-  g.scoring.kills = 0;
-  g.scoring.heat = 0;
-  g.scoring.overheated = false;
-  g.wave = 1;
-  g.lives = 3;
-  g.bombs = 3;
-  g.shield = false;
-  g.enemies = [];
-  g.bullets = [];
-  g.particles = [];
-  g.powerups = [];
-  g.volleys.clear();
-  g.spreadUntil = 0;
-  g.rapidUntil = 0;
-  g.clearTimer = 0;
-  g.shake = 0;
-  startWave(1);
-  g.state = 'playing';
-  audio.ensure();
-  audio.startMusic();
-  showBanner('WAVE 1', 1.6);
+  if (game.state === 'playing') return;
+  game.audio.unlock();
+  game.audio.startMusic();
+  resetRun();
+  game.state = 'playing';
 }
 
-function killEnemy(e, scoreScale = 1) {
-  const idx = g.enemies.indexOf(e);
-  if (idx >= 0) g.enemies.splice(idx, 1);
-  const d = distToEmber(e);
-  let pts = awardKill(g.scoring, e.type, d);
-  if (scoreScale !== 1) {
-    const adj = Math.round(pts * scoreScale);
-    g.scoring.score += adj - pts;
-    pts = adj;
-  }
-  g.particles.push(...makeParticles(e.x, e.y, e.color, e.type === 'boss' ? 40 : 12, e.type === 'boss' ? 320 : 200));
-  audio.hit();
-  // A Bulwark splits into two Embers when it breaks.
-  if (e.type === 'bulwark') {
-    for (const off of [-0.5, 0.5]) {
-      const a = Math.atan2(e.y - CY, e.x - CX) + off;
-      const m = spawnEnemy('ember', a, Math.max(60, d - 10), g.wave);
-      m.x = e.x + Math.cos(a) * 20;
-      m.y = e.y + Math.sin(a) * 20;
-      g.enemies.push(m);
-    }
-  }
-  if (e.type === 'boss') {
-    showBanner('VOID MAW DESTROYED  +' + pts, 1.8);
-    audio.fanfare();
-  }
-  if (Math.random() < 0.12 && e.type !== 'boss') {
-    const kind = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
-    g.powerups.push(makePowerup(e.x, e.y, kind));
-  }
+function endGame() {
+  game.state = 'gameover';
+  saveBest(game.scoring);
+  game.audio.stopMusic();
+  game.audio.gameOver();
+  game.input.firing = false;
 }
 
 function emberHit(e) {
-  const idx = g.enemies.indexOf(e);
-  if (idx >= 0) g.enemies.splice(idx, 1);
-  resetCombo(g.scoring);
-  g.particles.push(...makeParticles(CX, CY, '#ff5d73', 24, 260));
-  g.shake = 12;
-  if (g.shield) {
-    g.shield = false;
-    showBanner('SHIELD ABSORBED THE HIT', 1.4);
+  if (game.shieldT > 0) {
+    game.shieldT = 0;
+    game.audio.hit();
+    game.particles.push(...makeParticles(640, 360, '#7dff8a', 16));
     return;
   }
-  g.lives -= e.type === 'boss' ? 2 : 1;
-  audio.alarm();
-  if (g.lives <= 0) {
-    g.lives = 0;
-    gameOver();
+  const dmg = e.type === 'boss' ? 2 : 1;
+  game.lives -= dmg;
+  resetStreak(game.scoring);
+  game.shake = 14;
+  game.audio.alarm();
+  game.particles.push(...makeParticles(640, 360, '#ff5d3c', 22));
+  if (game.lives <= 0) {
+    game.lives = 0;
+    endGame();
   }
 }
 
-function gameOver() {
-  g.state = 'gameover';
-  g.finalScore = g.scoring.score;
-  g.finalWave = g.wave;
-  g.finalKills = g.scoring.kills;
-  saveBest(g.scoring);
-  audio.stopMusic();
-  audio.gameover();
+function killEnemy(idx, byBomb) {
+  const e = game.enemies[idx];
+  if (!e) return;
+  const d = distToCenter(e);
+  const k = KINDS[e.type] || KINDS.ember;
+  if (byBomb) awardBombKill(game.scoring, k.score, d);
+  else awardKill(game.scoring, k.score, d);
+  game.particles.push(...makeParticles(e.x, e.y, e.color, e.type === 'boss' ? 40 : 12));
+  game.audio.hit();
+  // Bulwark splits into two embers.
+  if (e.type === 'bulwark') {
+    for (const off of [-0.5, 0.5]) {
+      const child = makeEnemy('ember', Math.atan2(e.y - 360, e.x - 640) + off, game.waveCfg ? game.waveCfg.speedMul : 1, Math.max(120, d));
+      game.enemies.push(child);
+    }
+  }
+  // Boss sheds shards as it dies.
+  if (e.type === 'boss') {
+    game.particles.push(...makeParticles(e.x, e.y, '#ff3df0', 40));
+  }
+  // Power-up drop: 1 in 12 kills from shard-class enemies.
+  if ((e.type === 'shard' || e.type === 'bulwark' || e.type === 'boss') && Math.random() < 0.09) {
+    const kinds = Object.keys(POWER_KINDS);
+    game.powerups.push(makePowerup(e.x, e.y, kinds[Math.floor(Math.random() * kinds.length)]));
+  }
+  game.enemies.splice(idx, 1);
 }
 
-function fireBullet(now) {
-  const s = g.scoring;
-  if (s.overheated) return;
-  const spread = now < g.spreadUntil;
-  const angles = spread ? [-0.21, 0, 0.21] : [0];
-  const vol = ++g.volleyId;
-  g.volleys.set(vol, { alive: angles.length, hit: false });
+function fireBullet() {
+  const gx = 640 + Math.cos(game.cannonAngle) * (78 + 16);
+  const gy = 360 + Math.sin(game.cannonAngle) * (78 + 16);
+  const angles = game.spreadT > 0 ? [-0.22, 0, 0.22] : [0];
   for (const off of angles) {
-    const a = g.aimAngle + off;
-    const bx = CX + Math.cos(a) * 78;
-    const by = CY + Math.sin(a) * 78;
-    const b = makeBullet(bx, by, a);
-    b.vol = vol;
-    g.bullets.push(b);
+    game.bullets.push(makeBullet(gx, gy, game.cannonAngle + off));
   }
-  heatShot(s, now);
-  audio.shoot();
-  g.particles.push(...makeParticles(CX + Math.cos(g.aimAngle) * 84, CY + Math.sin(g.aimAngle) * 84, '#ffd166', 3, 90));
+  heatShot(game.scoring);
+  game.audio.shoot();
 }
 
-function retireBullet(b, hit) {
-  const idx = g.bullets.indexOf(b);
-  if (idx >= 0) g.bullets.splice(idx, 1);
-  const v = g.volleys.get(b.vol);
-  if (!v) return;
-  if (hit) v.hit = true;
-  v.alive -= 1;
-  // A whole volley that hit nothing is a miss: the streak resets.
-  if (v.alive <= 0) {
-    if (!v.hit) resetCombo(g.scoring);
-    g.volleys.delete(b.vol);
-  }
-}
-
-function detonateBomb() {
-  if (g.bombs <= 0 || g.state !== 'playing') return;
-  g.bombs--;
-  audio.boom();
-  g.shake = 14;
-  g.particles.push({ x: CX, y: CY, vx: 0, vy: 0, life: 0.4, maxLife: 0.4, color: '#ffffff', size: 320 });
-  for (const e of [...g.enemies]) {
+function dropBomb() {
+  if (game.state !== 'playing' || game.bombs <= 0) return;
+  game.bombs -= 1;
+  game.bombFlash = 1;
+  game.audio.boom();
+  // Every shard on screen bursts at half pay; the boss takes a heavy hit.
+  for (let i = game.enemies.length - 1; i >= 0; i--) {
+    const e = game.enemies[i];
     if (e.type === 'boss') {
       e.hp -= 15;
-      if (e.hp <= 0) killEnemy(e, 0.5);
+      game.particles.push(...makeParticles(e.x, e.y, '#ff3df0', 20));
+      if (e.hp <= 0) killEnemy(i, true);
       continue;
     }
-    killEnemy(e, 0.5);
+    killEnemy(i, true);
   }
 }
 
-function collectPowerup(p, now) {
-  const idx = g.powerups.indexOf(p);
-  if (idx >= 0) g.powerups.splice(idx, 1);
-  if (p.kind === 'spread') g.spreadUntil = now + 12000;
-  if (p.kind === 'rapid') g.rapidUntil = now + 10000;
-  if (p.kind === 'shield') g.shield = true;
-  audio.powerup();
-  showBanner(p.kind.toUpperCase() + '!', 1.0);
+function collectPowerup(p) {
+  if (p.kind === 'spread') game.spreadT = 12;
+  else if (p.kind === 'rapid') game.rapidT = 10;
+  else if (p.kind === 'shield') game.shieldT = 999;
+  game.audio.power();
+  game.particles.push(...makeParticles(p.x, p.y, p.color, 10));
 }
 
-function handleKeys(now) {
-  const clicked = input.consumeClick();
-  if (input.pressed.size > 0 || clicked) audio.ensure();
-  if (input.pressed.has('Enter') || (clicked && (g.state === 'menu' || g.state === 'gameover'))) {
-    if (g.state === 'menu' || g.state === 'gameover') startGame();
-  }
-  if (input.pressed.has('KeyR') && g.state !== 'menu') startGame();
-  if (input.pressed.has('KeyP') && (g.state === 'playing' || g.state === 'paused')) {
-    g.state = g.state === 'playing' ? 'paused' : 'playing';
-  }
-  if (input.pressed.has('KeyM')) {
-    const m = audio.toggleMute();
-    showBanner(m ? 'MUTED' : 'SOUND ON', 0.8);
-  }
-  if (input.pressed.has('Space')) detonateBomb();
-  input.endFrame();
-}
+function update(dt) {
+  game.now += dt * 1000;
+  if (game.bannerT > 0) game.bannerT -= dt;
+  if (game.hintT > 0) game.hintT -= dt;
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 30);
+  if (game.bombFlash > 0) game.bombFlash = Math.max(0, game.bombFlash - dt * 2.2);
+  if (game.spreadT > 0) game.spreadT -= dt;
+  if (game.rapidT > 0) game.rapidT -= dt;
+  game.cannonAngle = game.input.aimAngle;
+  updateHeat(game.scoring, game.input.firing, dt);
 
-function update(dt, now) {
-  g.time += dt;
-  if (g.shake > 0) g.shake = Math.max(0, g.shake - 40 * dt);
-  if (g.bannerT > 0) {
-    g.bannerT -= dt;
-    if (g.bannerT <= 0) g.banner = '';
-  }
-  coolHeat(g.scoring, dt, now);
-  audio.tickMusic(now);
-  if (g.state !== 'playing') return;
-
-  input.updateAim();
-  g.aimAngle = input.aimAngle;
-
-  // Firing while the mouse is held.
-  const rate = now < g.rapidUntil ? 0.0625 : 0.125;
-  g.fireTimer -= dt;
-  if (input.firing && g.fireTimer <= 0 && !g.scoring.overheated) {
-    fireBullet(now);
-    g.fireTimer = rate;
-  }
-
-  // Spawn director.
-  g.waveTime += dt;
-  while (g.spawnQueue.length > 0 && g.spawnQueue[0].at <= g.waveTime) {
-    const ev = g.spawnQueue.shift();
-    g.enemies.push(spawnEnemy(ev.type, ev.angle, ARENA_R + 24, g.wave));
-    g.waveSpawned++;
-  }
-
-  // Enemies advance; the boss births shards.
-  for (const e of [...g.enemies]) {
-    updateEnemy(e, dt);
-    if (e.type === 'boss') {
-      e.spawnTimer += dt;
-      if (e.spawnTimer >= 2.5) {
-        e.spawnTimer = 0;
-        const a = Math.atan2(e.y - CY, e.x - CX);
-        g.enemies.push(spawnEnemy('shard', a, Math.max(80, distToEmber(e)), g.wave));
-      }
+  // Spawning: one item per gap, in queue order.
+  if (game.spawnQueue.length > 0) {
+    game.spawnTimer -= dt;
+    if (game.spawnTimer <= 0) {
+      const next = game.spawnQueue.shift();
+      const mul = game.waveCfg ? game.waveCfg.speedMul : 1;
+      game.enemies.push(makeEnemy(next.type, next.angle, mul));
+      game.spawnTimer = game.spawnQueue.length > 0 ? game.spawnQueue[0].delay : 0;
     }
-    if (distToEmber(e) < EMBER_R + e.radius - 2) emberHit(e);
   }
 
-  // Bullets fly, hit, or leave the arena.
-  for (const b of [...g.bullets]) {
+  // Boss sheds a shard every 2.5 s while parked.
+  for (const e of game.enemies) {
+    if (e.type === 'boss' && (e.spawnTimer || 0) <= 0 && Math.hypot(e.x - 640, e.y - 360) < 200) {
+      e.spawnTimer = 2.5;
+      game.enemies.push(makeEnemy('shard', Math.random() * Math.PI * 2, 1, 170));
+    }
+  }
+
+  // Enemies walk in.
+  for (let i = game.enemies.length - 1; i >= 0; i--) {
+    const hit = updateEnemy(game.enemies[i], dt);
+    if (hit === 'ember') {
+      const e = game.enemies[i];
+      game.enemies.splice(i, 1);
+      emberHit(e);
+      if (game.state !== 'playing') return;
+    }
+  }
+
+  // Firing.
+  game.fireTimer -= dt;
+  const rate = game.rapidT > 0 ? 0.055 : 0.11;
+  if (game.input.firing && !game.scoring.overheated && game.fireTimer <= 0) {
+    fireBullet();
+    game.fireTimer = rate;
+  }
+
+  // Bullets fly and hit.
+  for (let i = game.bullets.length - 1; i >= 0; i--) {
+    const b = game.bullets[i];
     updateBullet(b, dt);
-    let dead = b.life <= 0;
-    let hit = false;
-    if (!dead) {
-      if (Math.hypot(b.x - CX, b.y - CY) > ARENA_R + 140 || b.x < -20 || b.x > 1300 || b.y < -20 || b.y > 740) {
-        dead = true;
-      } else {
-        for (const e of [...g.enemies]) {
-          if (isWispHidden(e)) continue;
-          if (Math.hypot(b.x - e.x, b.y - e.y) < b.radius + e.radius) {
-            dead = true;
-            hit = true;
-            e.hp -= 1;
-            g.particles.push(...makeParticles(b.x, b.y, '#ffe14d', 4, 120));
-            if (e.hp <= 0) killEnemy(e);
-            break;
-          }
-        }
+    if (b.dead) { resetStreak(game.scoring); game.bullets.splice(i, 1); continue; }
+    let consumed = false;
+    for (let j = game.enemies.length - 1; j >= 0; j--) {
+      const e = game.enemies[j];
+      const rr = (e.radius || 14) + b.radius;
+      if ((e.x - b.x) ** 2 + (e.y - b.y) ** 2 < rr * rr) {
+        e.hp -= 1;
+        game.particles.push(...makeParticles(b.x, b.y, '#ffe27a', 4));
+        if (e.hp <= 0) killEnemy(j, false);
+        consumed = true;
+        break;
       }
     }
-    if (dead) retireBullet(b, hit);
+    if (consumed) { game.bullets.splice(i, 1); continue; }
+    // Bullets can grab power-ups too.
+    for (let j = game.powerups.length - 1; j >= 0; j--) {
+      const p = game.powerups[j];
+      const rr = p.radius + b.radius;
+      if ((p.x - b.x) ** 2 + (p.y - b.y) ** 2 < rr * rr) {
+        collectPowerup(p);
+        game.powerups.splice(j, 1);
+        consumed = true;
+        break;
+      }
+    }
+    if (consumed) game.bullets.splice(i, 1);
   }
 
-  for (const p of [...g.particles]) {
-    updateParticle(p, dt);
-    if (p.life <= 0) {
-      const idx = g.particles.indexOf(p);
-      if (idx >= 0) g.particles.splice(idx, 1);
+  // Power-ups drift in; the cannon collects them on contact.
+  const cannonX = 640 + Math.cos(game.cannonAngle) * 78;
+  const cannonY = 360 + Math.sin(game.cannonAngle) * 78;
+  for (let i = game.powerups.length - 1; i >= 0; i--) {
+    const p = game.powerups[i];
+    const reached = updatePowerup(p, dt);
+    const grabbed = Math.hypot(p.x - cannonX, p.y - cannonY) < 26;
+    if (grabbed) { collectPowerup(p); game.powerups.splice(i, 1); }
+    else if (reached || p.t > 14) game.powerups.splice(i, 1);
+  }
+
+  updateParticles(game.particles, dt);
+
+  // Wave clear: queue dry and field empty. Banner shows, next wave starts
+  // after a 1.2 s breather.
+  if (!game.clearing && game.spawnQueue.length === 0 && game.enemies.length === 0 && game.state === 'playing') {
+    const bonus = awardWaveBonus(game.scoring, game.wave, game.lives);
+    game.banner = `WAVE CLEAR  +${bonus}`;
+    game.bannerT = 1.2;
+    game.audio.waveClear();
+    if (game.wave % 3 === 0 && game.bombs < 3) game.bombs += 1;
+    game.clearing = true;
+    game.clearTimer = 1.2;
+  }
+  if (game.clearing) {
+    game.clearTimer -= dt;
+    if (game.clearTimer <= 0) {
+      game.clearing = false;
+      startWave(game.wave + 1);
+      return;
     }
   }
 
-  // Power-ups drift toward the ember; the cannon collects them on contact.
-  const cxp = CX + Math.cos(g.aimAngle) * 58;
-  const cyp = CY + Math.sin(g.aimAngle) * 58;
-  for (const p of [...g.powerups]) {
-    updatePowerup(p, dt);
-    const d = Math.hypot(p.x - CX, p.y - CY);
-    if (d > 90) {
-      p.x += ((CX - p.x) / d) * 14 * dt;
-      p.y += ((CY - p.y) / d) * 14 * dt;
-    }
-    if (Math.hypot(p.x - cxp, p.y - cyp) < 36) collectPowerup(p, now);
-    else if (p.t > 14) {
-      const idx = g.powerups.indexOf(p);
-      if (idx >= 0) g.powerups.splice(idx, 1);
-    }
-  }
-
-  // Wave clear: queue spent, arena empty.
-  if (g.spawnQueue.length === 0 && g.enemies.length === 0) {
-    if (g.clearTimer === 0) {
-      const bonus = waveBonus(g.scoring, g.wave, g.lives);
-      showBanner('WAVE CLEAR  +' + bonus, 1.6);
-      audio.fanfare();
-      if (g.wave % 3 === 0 && g.bombs < 3) g.bombs++;
-      g.clearTimer = 1.6;
-    }
-  }
-  if (g.clearTimer > 0) {
-    g.clearTimer -= dt;
-    if (g.clearTimer <= 0) {
-      startWave(g.wave + 1);
-      showBanner(waveLabel(g.wave), 1.4);
-    }
-  }
+  // Wave progress for the HUD bar.
+  const total = (game.waveCfg ? game.waveCfg.count : 1) + (game.waveCfg && game.waveCfg.boss ? 1 : 0);
+  game.waveProgress = Math.max(0, Math.min(1, 1 - (game.spawnQueue.length + game.enemies.length) / Math.max(1, total)));
 }
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.033, Math.max(0, (now - last) / 1000));
-  last = now;
-  handleKeys(now);
-  if (!g.frozen) update(dt, now);
-  drawGame(ctx, g);
+let last = 0;
+function frame(ts) {
   requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0.016);
+  last = ts;
+  if (!game.frozen && game.state === 'playing') update(dt);
+  else if (!game.frozen) game.now += dt * 1000;
+  render(game, ctx);
 }
 
-const params = new URLSearchParams(location.search);
-const shot = params.get('shot');
-if (shot) applyShot(g, shot);
+game.input = createInput(canvas, {
+  onPress: () => {
+    game.audio.unlock();
+    if (game.state === 'menu') startGame();
+    else if (game.state === 'gameover') startGame();
+  },
+  onBomb: () => dropBomb(),
+  onPause: () => {
+    if (game.state === 'playing') { game.state = 'paused'; game.input.firing = false; }
+    else if (game.state === 'paused') game.state = 'playing';
+  },
+  onRestart: () => {
+    if (game.state !== 'menu') startGame();
+  },
+  onMute: () => {
+    game.muted = game.audio.toggleMute();
+  },
+  onStart: () => {
+    if (game.state === 'menu' || game.state === 'gameover') startGame();
+  },
+});
+
+// Deterministic screenshot states: ?shot=wave1|wave5|boss|gameover
+const shot = new URLSearchParams(location.search).get('shot');
+if (shot) {
+  applyShot(game, shot);
+}
+
+// Playtest + debugging handle: the same shape the driver reads.
+window.__emberRing = game;
 requestAnimationFrame(frame);

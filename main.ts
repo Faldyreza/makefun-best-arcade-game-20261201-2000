@@ -1,49 +1,58 @@
-// main.ts — hand the entry in: copy game/ and screenshots/ to /output and
-// write /output/dossier.json with buildDossier from vendor/makefun-game.ts.
-// Runs on Node 22, standard library only. MAKEFUN_OUTPUT_DIR stands in for
-// /output outside the grader. Deterministic: two runs write the same bytes.
-//
-// The grader runs this as `node /bot/main.ts` from working directory /, with
-// the repository read-only at /bot and an empty writable /output: every path
-// is resolved from this file's own location, never from the working
-// directory, and /output itself is never removed — only the entries inside
-// it are, with a chmod fallback for read-only copies a previous run left.
-import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+// main.ts — EMBER RING hand-in program (program/v1).
+// Copies game/ and screenshots/ from this repository into /output (or
+// $MAKEFUN_OUTPUT_DIR) and writes /output/dossier.json with buildDossier.
+// Every path resolves from this file's own location: the grader runs it as
+// `node /bot/main.ts` from CWD `/`, so no relative path is ever trusted.
+// /output itself is never removed: only its entries are cleared, and a
+// read-only tree (e.g. a git-archive copy) is made writable first.
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const OUT = process.env.MAKEFUN_OUTPUT_DIR || '/output';
 
-function chmodTree(p) {
-  const st = lstatSync(p);
-  if (st.isDirectory()) {
-    chmodSync(p, 0o755);
-    for (const e of readdirSync(p)) chmodTree(join(p, e));
-  } else {
-    chmodSync(p, 0o644);
-  }
-}
-
-function removeTree(p) {
+function makeWritableTree(path: string): void {
+  // Walk a tree and grant write permission, so a read-only copy can be removed.
+  let st;
   try {
-    rmSync(p, { recursive: true, force: true });
+    st = lstatSync(path);
   } catch {
-    chmodTree(p);
-    rmSync(p, { recursive: true, force: true });
+    return;
+  }
+  if (st.isDirectory()) {
+    try {
+      chmodSync(path, 0o755);
+    } catch { /* already writable or owned elsewhere; rm will report */ }
+    for (const name of readdirSync(path)) makeWritableTree(join(path, name));
+  } else {
+    try {
+      chmodSync(path, 0o644);
+    } catch { /* ignore */ }
   }
 }
 
-mkdirSync(outDir, { recursive: true });
-for (const entry of readdirSync(outDir)) removeTree(join(outDir, entry));
-cpSync(join(repoRoot, 'game'), join(outDir, 'game'), { recursive: true });
-cpSync(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
-const dossier = buildDossier(outDir, {
+function clearEntry(path: string): void {
+  if (!existsSync(path)) return;
+  makeWritableTree(path);
+  rmSync(path, { recursive: true, force: true });
+}
+
+mkdirSync(OUT, { recursive: true });
+clearEntry(join(OUT, 'game'));
+clearEntry(join(OUT, 'screenshots'));
+clearEntry(join(OUT, 'dossier.json'));
+
+cpSync(join(ROOT, 'game'), join(OUT, 'game'), { recursive: true });
+cpSync(join(ROOT, 'screenshots'), join(OUT, 'screenshots'), { recursive: true });
+
+const dossier = buildDossier(OUT, {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
-  game_max_bytes: 50331648,
+  game_max_bytes: 48 * 1024 * 1024,
+  game_path_max_bytes: 1000,
 });
-writeFileSync(join(outDir, 'dossier.json'), dossier);
-console.log(`wrote ${outDir} (dossier ${dossier.length} bytes)`);
+writeFileSync(join(OUT, 'dossier.json'), dossier);
+console.log(`wrote ${join(OUT, 'dossier.json')} (${dossier.length} bytes)`);

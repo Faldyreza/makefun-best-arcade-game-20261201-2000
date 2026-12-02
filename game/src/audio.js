@@ -1,89 +1,67 @@
-// audio.js — synthesized WebAudio SFX plus a small arpeggio loop. No audio files.
-// Everything is an oscillator or filtered noise made at play time; M mutes.
+// audio.js — all sound is synthesized with WebAudio. No audio files, no network.
 export function createAudio() {
-  const a = { ctx: null, muted: false, musicOn: false, musicStep: 0, musicTimer: 0 };
+  const a = {
+    ctx: null,
+    muted: false,
+    musicTimer: null,
+    musicStep: 0,
+  };
 
-  a.ensure = () => {
-    if (!a.ctx) {
-      try {
-        a.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      } catch {
-        a.ctx = null;
-      }
+  function ensure() {
+    if (a.ctx) return a.ctx;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      a.ctx = new AC();
+    } catch {
+      return null;
     }
-    if (a.ctx && a.ctx.state === 'suspended') a.ctx.resume().catch(() => {});
-  };
+    return a.ctx;
+  }
 
-  const tone = (freq, dur, type, vol, slideTo) => {
-    if (!a.ctx || a.muted) return;
-    const t0 = a.ctx.currentTime;
-    const o = a.ctx.createOscillator();
-    const g = a.ctx.createGain();
-    o.type = type;
-    o.frequency.setValueAtTime(freq, t0);
-    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-    g.gain.setValueAtTime(vol, t0);
-    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    o.connect(g).connect(a.ctx.destination);
-    o.start(t0);
-    o.stop(t0 + dur + 0.02);
-  };
+  function tone(freq, dur, type, vol, slideTo) {
+    if (a.muted) return;
+    const ctx = ensure();
+    if (!ctx || ctx.state === 'suspended') return;
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), ctx.currentTime + dur);
+      g.gain.setValueAtTime(vol, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+      osc.connect(g).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + dur + 0.02);
+    } catch { /* audio is decoration; never break the game */ }
+  }
 
-  const noise = (dur, vol, low) => {
-    if (!a.ctx || a.muted) return;
-    const t0 = a.ctx.currentTime;
-    const len = Math.floor(a.ctx.sampleRate * dur);
-    const buf = a.ctx.createBuffer(1, len, a.ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = a.ctx.createBufferSource();
-    src.buffer = buf;
-    const f = a.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = low || 1200;
-    const g = a.ctx.createGain();
-    g.gain.setValueAtTime(vol, t0);
-    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    src.connect(f).connect(g).connect(a.ctx.destination);
-    src.start(t0);
-  };
+  a.unlock = () => { ensure(); };
+  a.shoot = () => tone(880, 0.07, 'square', 0.05, 320);
+  a.boom = () => { tone(160, 0.4, 'sawtooth', 0.16, 40); tone(70, 0.5, 'sine', 0.2, 30); };
+  a.hit = () => tone(220, 0.25, 'sawtooth', 0.14, 90);
+  a.alarm = () => { tone(520, 0.16, 'square', 0.1, 520); setTimeout(() => tone(390, 0.2, 'square', 0.1), 140); };
+  a.waveClear = () => { [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.14, 'triangle', 0.1), i * 90)); };
+  a.gameOver = () => { [392, 311, 233, 175].forEach((f, i) => setTimeout(() => tone(f, 0.35, 'triangle', 0.12), i * 180)); };
+  a.power = () => { tone(660, 0.1, 'sine', 0.09, 990); };
+  a.toggleMute = () => { a.muted = !a.muted; return a.muted; };
 
-  a.shoot = () => tone(720, 0.08, 'square', 0.05, 240);
-  a.boom = () => {
-    noise(0.35, 0.25, 900);
-    tone(120, 0.3, 'sine', 0.2, 40);
-  };
-  a.hit = () => tone(180, 0.07, 'triangle', 0.12, 90);
-  a.alarm = () => {
-    tone(520, 0.12, 'sawtooth', 0.12);
-    setTimeout(() => tone(392, 0.14, 'sawtooth', 0.12), 110);
-  };
-  a.fanfare = () => {
-    [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'triangle', 0.12), i * 90));
-  };
-  a.gameover = () => {
-    [392, 330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'sawtooth', 0.1), i * 160));
-  };
-  a.powerup = () => tone(880, 0.1, 'sine', 0.1, 1320);
-
-  const SCALE = [220, 261.6, 293.7, 329.6, 392, 440];
+  // Quiet ember arpeggio: one soft note every 260 ms while playing.
+  const SCALE = [220, 262, 330, 392, 330, 262];
   a.startMusic = () => {
-    a.musicOn = true;
+    if (a.musicTimer) return;
+    a.musicTimer = setInterval(() => {
+      if (a.muted) return;
+      const ctx = a.ctx;
+      if (!ctx || ctx.state === 'suspended') return;
+      a.musicStep = (a.musicStep + 1) % SCALE.length;
+      tone(SCALE[a.musicStep], 0.24, 'sine', 0.022);
+    }, 260);
   };
   a.stopMusic = () => {
-    a.musicOn = false;
+    if (a.musicTimer) { clearInterval(a.musicTimer); a.musicTimer = null; }
   };
-  a.tickMusic = (now) => {
-    if (!a.musicOn || !a.ctx || a.muted) return;
-    if (now - a.musicTimer < 230) return;
-    a.musicTimer = now;
-    const f = SCALE[a.musicStep % SCALE.length] * (a.musicStep % 12 >= 6 ? 2 : 1);
-    tone(f, 0.22, 'sine', 0.035);
-    a.musicStep++;
-  };
-  a.toggleMute = () => {
-    a.muted = !a.muted;
-    return a.muted;
-  };
+
   return a;
 }

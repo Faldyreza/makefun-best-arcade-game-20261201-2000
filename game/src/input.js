@@ -1,56 +1,44 @@
-// input.js — mouse aim + fire, keyboard actions, with just-pressed tracking.
-// The cannon answers in the same frame: aim is read from the mouse every frame,
-// keys are consumed once per frame, never debounced.
-import { CX, CY } from './entities.js';
-
-export function createInput(canvas) {
+// input.js — mouse aim + fire, keyboard: Space bomb, P pause, R restart, M mute, Enter start.
+// All input is read in the frame loop, so controls answer in the same frame.
+export function createInput(canvas, hooks) {
   const input = {
-    mouseX: CX,
-    mouseY: 180,
+    mouseX: 640,
+    mouseY: 200,
     firing: false,
-    clicked: false,
-    pressed: new Set(),
     aimAngle: -Math.PI / 2,
   };
-  const toGame = (e) => {
+
+  function toGame(clientX, clientY) {
     const r = canvas.getBoundingClientRect();
     return {
-      x: (e.clientX - r.left) * (canvas.width / r.width),
-      y: (e.clientY - r.top) * (canvas.height / r.height),
+      x: ((clientX - r.left) / Math.max(1, r.width)) * 1280,
+      y: ((clientY - r.top) / Math.max(1, r.height)) * 720,
     };
-  };
-  canvas.addEventListener('mousemove', (e) => {
-    const p = toGame(e);
+  }
+
+  function track(e) {
+    const p = toGame(e.clientX, e.clientY);
     input.mouseX = p.x;
     input.mouseY = p.y;
-  });
+    input.aimAngle = Math.atan2(p.y - 360, p.x - 640);
+  }
+
+  canvas.addEventListener('mousemove', track);
   canvas.addEventListener('mousedown', (e) => {
-    const p = toGame(e);
-    input.mouseX = p.x;
-    input.mouseY = p.y;
+    track(e);
     input.firing = true;
-    input.clicked = true;
+    hooks.onPress();
   });
-  window.addEventListener('mouseup', () => {
-    input.firing = false;
-  });
+  window.addEventListener('mouseup', () => { input.firing = false; });
+  window.addEventListener('blur', () => { input.firing = false; });
+
   window.addEventListener('keydown', (e) => {
-    if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
-    if (!e.repeat) input.pressed.add(e.code);
+    if (e.code === 'Space') { e.preventDefault(); hooks.onBomb(); }
+    else if (e.code === 'KeyP') hooks.onPause();
+    else if (e.code === 'KeyR') hooks.onRestart();
+    else if (e.code === 'KeyM') hooks.onMute();
+    else if (e.code === 'Enter') hooks.onStart();
   });
-  window.addEventListener('blur', () => {
-    input.firing = false;
-  });
-  input.consumeClick = () => {
-    const c = input.clicked;
-    input.clicked = false;
-    return c;
-  };
-  input.endFrame = () => {
-    input.pressed.clear();
-  };
-  input.updateAim = () => {
-    input.aimAngle = Math.atan2(input.mouseY - CY, input.mouseX - CX);
-  };
+
   return input;
 }
