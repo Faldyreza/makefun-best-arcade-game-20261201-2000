@@ -37,7 +37,7 @@ function base(g, opts) {
 
 export function applyShot(g, name) {
   if (name === 'wave1') {
-    base(g, { wave: 1, score: 120, streak: 2, kills: 3, lives: 3, bombs: 3, heat: 12, aim: -Math.PI / 3 });
+    base(g, { wave: 1, score: 120, streak: 0, kills: 3, lives: 3, bombs: 3, heat: 12, aim: -Math.PI / 3 });
     // Three embers closing in from the lower half and the right — none near
     // the score, the combo line, or the ring labels.
     g.enemies.push(atAngle('ember', 55, 250));
@@ -53,10 +53,10 @@ export function applyShot(g, name) {
     g.enemies.push(atAngle('ember', 160, 250));
     g.enemies.push(atAngle('shard', 200, 215));
     g.enemies.push(atAngle('shard', 330, 240));
-    g.enemies.push(atAngle('bulwark', 285, 275));
+    g.enemies.push(atAngle('bulwark', 210, 275));
     g.enemies.push(atAngle('wisp', 105, 250));
     g.enemies.push(atAngle('dancer', 55, 230));
-    g.enemies.push(atAngle('ember', 250, 290));
+    g.enemies.push(atAngle('ember', 225, 290));
     g.enemies.push(atAngle('shard', 140, 285));
     g.bullets.push(makeBullet(640 + Math.cos(-Math.PI / 4) * 150, 360 + Math.sin(-Math.PI / 4) * 150, -Math.PI / 4));
     g.particles.push(...makeParticles(760, 250, '#ff9a3c', 8));
@@ -74,7 +74,8 @@ export function applyShot(g, name) {
     boss.hp = 22;
     g.enemies.push(boss);
     g.enemies.push(atAngle('shard', 195, 270));
-    g.enemies.push(atAngle('ember', 235, 250));
+    g.enemies.push(atAngle('ember', 180, 270));
+    g.enemies.push(atAngle('ember', 205, 270));
     g.enemies.push(atAngle('dancer', 315, 265));
     g.enemies.push(atAngle('shard', 95, 290));
     g.particles.push(...makeParticles(560, 330, '#ff3df0', 10));

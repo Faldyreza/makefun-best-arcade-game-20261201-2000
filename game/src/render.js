@@ -202,8 +202,8 @@ function drawHud(ctx, g) {
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.fillText(scoreText, CENTER_X, 78);
-  // Combo under the score.
-  if (s.streak >= 2) {
+  // Combo under the score, only once a streak actually multiplies.
+  if (s.streak >= 3) {
     ctx.font = '700 20px system-ui, sans-serif';
     ctx.fillStyle = '#ffb347';
     ctx.fillText(`COMBO x${s.combo}  (${s.streak} streak)`, CENTER_X, 112);
@@ -334,21 +334,24 @@ export function render(g, ctx) {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  const cx = CENTER_X + Math.cos(g.cannonAngle) * CANNON_R;
-  const cy = CENTER_Y + Math.sin(g.cannonAngle) * CANNON_R;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(g.cannonAngle);
-  ctx.fillStyle = '#3a3a66';
-  ctx.strokeStyle = '#ffd94a';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(0, 0, 15, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = '#ffd94a';
-  ctx.fillRect(8, -4, 20, 8);
-  ctx.restore();
+  // Cannon: only while a run is live (hidden on menu / game over).
+  if (g.state === 'playing' || g.state === 'paused') {
+    const cx = CENTER_X + Math.cos(g.cannonAngle) * CANNON_R;
+    const cy = CENTER_Y + Math.sin(g.cannonAngle) * CANNON_R;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(g.cannonAngle);
+    ctx.fillStyle = '#3a3a66';
+    ctx.strokeStyle = '#ffd94a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffd94a';
+    ctx.fillRect(8, -4, 20, 8);
+    ctx.restore();
+  }
 
   // Power-ups.
   for (const p of g.powerups) {
@@ -376,11 +379,11 @@ export function render(g, ctx) {
   });
   for (const e of sorted) drawEnemy(ctx, e, now);
 
-  // Warning triangles on the rim for enemies still far out.
+  // Warning triangles on the rim for enemies just entering (r > 290).
   ctx.fillStyle = '#ff4d4d';
   for (const e of g.enemies) {
     const d = Math.hypot(e.x - CENTER_X, e.y - CENTER_Y);
-    if (d < 255) continue;
+    if (d < 290) continue;
     const a = Math.atan2(e.y - CENTER_Y, e.x - CENTER_X);
     const tx = CENTER_X + Math.cos(a) * (ARENA_R - 4);
     const ty = CENTER_Y + Math.sin(a) * (ARENA_R - 4);
